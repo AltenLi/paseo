@@ -39,8 +39,13 @@ An unarchived agent may be `closed` without being deleted or archived. Closing r
 processes and subscriptions while retaining its Paseo identity, persistence handle, timeline,
 workspace, labels, title, usage, attention, timestamps, and parent relationship. Opening or prompting
 the agent runs through `ensureAgentLoaded()`, which resumes the durable provider session under the
-same Paseo agent ID. Provider history is not appended again when the canonical timeline is already
-primed.
+same Paseo agent ID. Reading its timeline requests a read-only history session even when its working
+directory still exists. The next prompt upgrades that session through the normal interactive path.
+A configured but disabled provider can read its saved history; interactive resume, upgrade, and reload
+remain disabled. Retain a custom provider's adapter definition (`extends`) when disabling it so the
+daemon can still interpret its persistence handle. Provider history is not appended again when the
+canonical timeline is already primed. A history read without a native persistence handle fails
+without starting a replacement session or resetting the saved record.
 
 Reload releases the old runtime before resuming its durable session: an idle provider process can
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
@@ -337,7 +342,7 @@ lifecycle queue. Resume chooses its history or interactive purpose from the dura
 entering that queue. Shutdown must finish before the manager releases runtime ownership; a failed
 close retains the runtime for cleanup and blocks replacement through that close operation.
 
-Authoritative timeline catch-up can use a runtime-only `history` resume purpose. The retained
+Authoritative timeline catch-up uses a runtime-only `history` resume purpose. The retained
 history session contains only the read results and must release its provider process once replay
 finishes. Codex reads the persisted thread and child histories on a temporary app-server and never
 loads, resumes, or unarchives a native thread, including legacy records whose native archive failed.

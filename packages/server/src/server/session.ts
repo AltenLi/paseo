@@ -5785,14 +5785,7 @@ export class Session {
     try {
       const existing = this.agentManager.getAgent(agentId);
       const stored = existing ? null : await this.agentStorage.get(agentId);
-      const agent =
-        existing || (stored && !stored.archivedAt)
-          ? await ensureAgentLoaded(agentId, {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              logger: this.sessionLogger,
-            })
-          : null;
+      const agent = existing;
 
       if (agent?.session?.listCommands) {
         const commands = dedupeSlashCommands(await agent.session.listCommands());
@@ -5804,6 +5797,21 @@ export class Session {
             error: null,
             requestId,
           },
+        });
+        return;
+      }
+
+      if (!agent && stored && !stored.archivedAt) {
+        const commands = dedupeSlashCommands(
+          await this.agentManager.listDraftCommands({
+            ...buildConfigOverrides(stored),
+            provider: stored.provider,
+            cwd: stored.cwd,
+          }),
+        );
+        this.emit({
+          type: "list_commands_response",
+          payload: { agentId, commands, error: null, requestId },
         });
         return;
       }

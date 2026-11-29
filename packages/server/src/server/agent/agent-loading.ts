@@ -111,6 +111,10 @@ export async function ensureAgentLoaded(
 
     const handle = toAgentPersistenceHandle(validProviders, record.persistence);
 
+    if ((deps.purpose === "history" || record.archivedAt) && !handle) {
+      throw new Error(`Agent ${agentId} has no persisted provider session to read`);
+    }
+
     let snapshot: ManagedAgent;
     if (handle) {
       snapshot = await deps.agentManager.resumeAgentFromPersistence(
