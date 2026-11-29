@@ -148,6 +148,14 @@ export const GIT_METADATA_EVENT_RULES = [
     prune: true,
   },
   {
+    id: "lfs-cache",
+    scope: "common",
+    match: "prefix",
+    path: "lfs/",
+    route: "ignore",
+    prune: true,
+  },
+  {
     id: "object-database",
     scope: "common",
     match: "prefix",

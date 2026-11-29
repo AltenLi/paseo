@@ -240,21 +240,11 @@ interface StopAgentBackgroundWorkOptions {
   canManageAutomation?: boolean;
 }
 
-async function resolveResumePurpose(
+function resolveResumePurpose(
   record: StoredAgentRecord | null,
   requested: AgentResumePurpose | undefined,
-  cwd: string,
-): Promise<AgentResumePurpose> {
-  if (!record) return requested ?? "interactive";
-  if (record.archivedAt) return "history";
-  if (requested !== "history") return "interactive";
-  try {
-    await stat(cwd);
-    return "interactive";
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "history";
-    throw error;
-  }
+): AgentResumePurpose {
+  return record?.archivedAt ? "history" : (requested ?? "interactive");
 }
 
 interface PreparedSessionConfig {
@@ -1493,6 +1483,7 @@ export class AgentManager {
   }
 
   async listDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
+    this.requireEnabledProvider(config.provider);
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
     if (!normalizedConfig.model) {
@@ -1922,7 +1913,8 @@ export class AgentManager {
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
-    const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
+    const purpose = resolveResumePurpose(record, resumeOptions?.purpose);
+    if (purpose === "interactive") this.requireEnabledProvider(handle.provider);
     const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
 
     const launchEnv = record?.launchEnv;
@@ -2136,6 +2128,7 @@ export class AgentManager {
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
+    this.requireEnabledProvider(existing.provider);
     if (this.hasInFlightRun(agentId)) {
       await this.cancelAgentRunBefore(agentId, "reload");
       existing = this.requireSessionAgent(agentId);
@@ -3578,6 +3571,7 @@ export class AgentManager {
 
   private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
+    this.requireEnabledProvider(agent.provider);
     if (this.historySessions.has(agent.session)) {
       await this.runLifecycleMutation(agentId, () =>
         this.ensureInteractiveSessionUnlocked(agentId),
@@ -3589,6 +3583,7 @@ export class AgentManager {
   /** Inside the agent's lane: a history session is upgraded before anything is applied to it. */
   private async ensureInteractiveSessionUnlocked(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
+    this.requireEnabledProvider(agent.provider);
     if (
       this.historySessions.has(agent.session) &&
       (await this.registry?.get(agentId))?.archivedAt
@@ -3668,6 +3663,7 @@ export class AgentManager {
     if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
     const existingAgent = this.requireSessionAgent(agentId);
+    this.requireEnabledProvider(existingAgent.provider);
     if (this.historySessions.has(existingAgent.session))
       return this.streamAfterHistoryLoad(agentId, prompt, options, promptStart);
     this.logger.trace(
@@ -6767,8 +6763,15 @@ export class AgentManager {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), {
       env: options.env,
       purpose: options.purpose,
-      resolveDefaultModel: options.resolveDefaultModel,
+      resolveDefaultModel: options.purpose === "history" ? false : options.resolveDefaultModel,
     });
+    if (options.purpose === "history") {
+      return {
+        storedConfig,
+        launchConfig: { ...storedConfig, mcpServers: {} },
+        paseoToolPolicy: { enabled: false },
+      };
+    }
     const paseoToolPolicy = this.paseoToolsEnabled
       ? this.resolvePaseoToolPolicy(storedConfig.provider)
       : { enabled: false };
@@ -6857,10 +6860,12 @@ export class AgentManager {
       },
     };
     const useNativeTools =
+      opening?.purpose !== "history" &&
       this.paseoToolsEnabled &&
       isPaseoToolPolicyEnabled(paseoToolPolicy) &&
       client.capabilities.supportsNativePaseoTools;
     if (
+      opening?.purpose !== "history" &&
       this.paseoToolCatalogFactory &&
       (useNativeTools || this.getPluginTools(agentId).length > 0)
     ) {

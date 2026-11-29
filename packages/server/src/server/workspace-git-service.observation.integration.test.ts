@@ -1054,6 +1054,60 @@ test("a branch switch made before the Git metadata watcher starts still reaches 
     .toBe("feature");
 }, 30_000);
 
+test("Git metadata observation prunes an LFS cache above the directory cap and still observes refs", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-lfs-watch-")));
+  const repo = path.join(root, "repo");
+  mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "pipe" });
+  git("init", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  git("add", ".");
+  git("commit", "-m", "base");
+  // The Linux observer rejects 5,000 directories. This cache must be excluded before scanning.
+  for (let index = 0; index < 5001; index += 1) {
+    mkdirSync(path.join(repo, ".git", "lfs", "objects", String(index)), { recursive: true });
+  }
+  const observer = createFileObserver();
+  let metadataReady = false;
+  const errors: unknown[] = [];
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+    deps: {
+      subscribeToFileChanges: async (watchedPath, callback, options) => {
+        const subscription = await observer.subscribe(
+          watchedPath,
+          (error, events) => {
+            if (error) errors.push(error);
+            callback(error, events);
+          },
+          options,
+        );
+        if (watchedPath === path.join(repo, ".git")) metadataReady = true;
+        return subscription;
+      },
+    },
+  });
+  cleanup.push(async () => {
+    await service.dispose();
+    await observer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  service.registerWorkspace({ cwd: repo }, () => {});
+  await expect.poll(() => metadataReady, { timeout: 10000 }).toBe(true);
+  git("checkout", "-b", "feature");
+  await expect
+    .poll(
+      async () => (await service.getSnapshot(repo, { includeForge: false })).git.currentBranch,
+      { timeout: 10000 },
+    )
+    .toBe("feature");
+  expect(errors).toEqual([]);
+}, 30000);
+
 function createCheckoutWithOrigin(origin: string): string {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-forge-web-")));
   const repo = path.join(root, "repo");

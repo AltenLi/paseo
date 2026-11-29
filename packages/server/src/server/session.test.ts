@@ -6831,6 +6831,46 @@ test("deduplicates repeated command names in list_commands_response for live age
   });
 });
 
+test("lists commands for a stored agent without reopening its conversation", async () => {
+  const commands = [
+    { name: "compact", description: "Summarize", argumentHint: "", kind: "command" as const },
+  ];
+  const messages: SessionOutboundMessage[] = [];
+  const configs: unknown[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () => undefined,
+      resumeAgentFromPersistence: async () => {
+        throw new Error("must not resume a saved conversation");
+      },
+      listDraftCommands: async (config: unknown) => {
+        configs.push(config);
+        return commands;
+      },
+    },
+    agentStorage: {
+      get: async () => ({
+        id: "stored-agent",
+        provider: "codex",
+        cwd: "/saved/repo",
+        archivedAt: null,
+        config: { model: "saved-model" },
+        persistence: { provider: "codex", sessionId: "saved-thread" },
+      }),
+    },
+  });
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "stored-agent",
+    requestId: "stored-commands",
+  });
+  expect(configs).toMatchObject([{ provider: "codex", cwd: "/saved/repo", model: "saved-model" }]);
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: { agentId: "stored-agent", requestId: "stored-commands", error: null, commands },
+  });
+});
+
 describe("non-agent activeTurnBehavior queue in Session", () => {
   test("queues behind a running turn, preserves title/mode/attachments/dedup, and dispatches unwrapped", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-session-queue-"));

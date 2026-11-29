@@ -7,6 +7,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
+import { buildConfigOverrides } from "../persistence-hooks.js";
 import { AgentStorage } from "./agent-storage.js";
 import type {
   AgentClient,
@@ -318,7 +319,7 @@ test("timeline requests read unarchived stored history with a deleted cwd", asyn
   }
 }, 30000);
 
-test("timeline reads keep runnable unarchived agents interactive for the next prompt", async () => {
+test("timeline reads stay read-only until the next interactive prompt", async () => {
   const clients = createTestAgentClients();
   const base = clients.codex!;
   const purposes: Array<AgentResumeSessionOptions | undefined> = [];
@@ -339,7 +340,7 @@ test("timeline reads keep runnable unarchived agents interactive for the next pr
     const agent = await ctx.client.createAgent({ provider: "codex", cwd });
     await ctx.daemon.daemon.agentManager.closeAgent(agent.id);
     await ctx.client.fetchAgentTimeline(agent.id);
-    expect(purposes).toEqual([{ purpose: "interactive" }]);
+    expect(purposes).toEqual([{ purpose: "history" }]);
     await ctx.client.sendMessage(agent.id, "continue after opening history");
     expect((await ctx.client.waitForFinish(agent.id, 15000)).status).toBe("idle");
     const timeline = await ctx.client.fetchAgentTimeline(agent.id);
@@ -354,9 +355,10 @@ test("timeline reads keep runnable unarchived agents interactive for the next pr
       manager.tryRunOutOfBand(agent.id, "second prompt"),
     ]);
     expect(purposes).toEqual([
-      { purpose: "interactive" },
       { purpose: "history" },
-      undefined, // Reload uses the provider's interactive default.
+      undefined, // The next prompt upgrades the first read-only session.
+      { purpose: "history" },
+      undefined, // Concurrent prompts share the second interactive upgrade.
     ]);
   } finally {
     await ctx.cleanup();
@@ -471,3 +473,62 @@ test.each(["mode", "thinking", "rewind"])(
   },
   30000,
 );
+
+test("disabled providers keep history readable and reject interactive resume until re-enabled", async () => {
+  const clients = createTestAgentClients();
+  const base = clients.codex!;
+  const purposes: Array<AgentResumeSessionOptions | undefined> = [];
+  const client: AgentClient = {
+    provider: base.provider,
+    capabilities: base.capabilities,
+    createSession: (config, context) => base.createSession(config, context),
+    resumeSession: (handle, overrides, context, options) => {
+      purposes.push(options);
+      return base.resumeSession(handle, overrides, context, options);
+    },
+    fetchCatalog: (options) => base.fetchCatalog(options),
+    isAvailable: () => base.isAvailable(),
+  };
+  const ctx = await createDaemonTestContext({ agentClients: { codex: client } });
+  const cwd = await mkdtemp(path.join(tmpdir(), "timeline-disabled-provider-"));
+  try {
+    const agent = await ctx.client.createAgent({ provider: "codex", cwd });
+    await ctx.client.sendMessage(agent.id, "saved conversation");
+    await ctx.client.waitForFinish(agent.id, 15000);
+    const before = await ctx.client.fetchAgentTimeline(agent.id);
+    const manager = ctx.daemon.daemon.agentManager;
+    const record = await ctx.daemon.daemon.agentStorage.get(agent.id);
+    await manager.closeAgent(agent.id);
+    manager.updateProviderRegistry({
+      clients: { codex: client },
+      providerDefinitions: { codex: { enabled: false } },
+    });
+    const after = await ctx.client.fetchAgentTimeline(agent.id);
+    expect(after.entries).toEqual(before.entries);
+    expect(after.entries.length).toBeGreaterThan(0);
+    expect(purposes).toEqual([{ purpose: "history" }]);
+    await expect(ctx.client.sendMessage(agent.id, "continue")).rejects.toThrow("disabled");
+    await expect(manager.reloadAgentSession(agent.id)).rejects.toThrow("disabled");
+    expect((await ctx.client.fetchAgentTimeline(agent.id)).entries).toEqual(before.entries);
+    await manager.closeAgent(agent.id);
+    await expect(
+      manager.resumeAgentFromPersistence(
+        record!.persistence!,
+        buildConfigOverrides(record!),
+        agent.id,
+      ),
+    ).rejects.toThrow("disabled");
+    expect(purposes).toEqual([{ purpose: "history" }]);
+    manager.updateProviderRegistry({
+      clients: { codex: client },
+      providerDefinitions: { codex: { enabled: true } },
+    });
+    await ctx.client.fetchAgentTimeline(agent.id);
+    await ctx.client.sendMessage(agent.id, "continue after re-enabling");
+    expect((await ctx.client.waitForFinish(agent.id, 15000)).status).toBe("idle");
+    expect(purposes).toEqual([{ purpose: "history" }, { purpose: "history" }, undefined]);
+  } finally {
+    await ctx.cleanup();
+    await rm(cwd, { recursive: true, force: true });
+  }
+}, 30000);
