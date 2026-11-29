@@ -1269,15 +1269,28 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       // DSR 996 query reports light (2) initially
-      session.send({ type: "input", data: `${process.execPath} ${schemeHelper} query\r` });
+      // A helper's printed response can arrive before it releases the raw TTY.
+      // Wait for the shell to regain stdin before sending the next helper command.
+      session.send({
+        type: "input",
+        data: `${process.execPath} ${schemeHelper} query; printf '\\nSCHEME_QUERY_EXIT\\n'\r`,
+      });
       await waitForOutputLine(session, "SCHEME_QUERY_OK:2");
+      await waitForOutputLine(session, "SCHEME_QUERY_EXIT");
 
       // DECRQM 2031 reports reset (2) before enabling and set (1) after enabling
-      session.send({ type: "input", data: `${process.execPath} ${schemeHelper} decrqm\r` });
+      session.send({
+        type: "input",
+        data: `${process.execPath} ${schemeHelper} decrqm; printf '\\nSCHEME_DECRQM_EXIT\\n'\r`,
+      });
       await waitForOutputLine(session, "DECRQM_OK:2:1");
+      await waitForOutputLine(session, "SCHEME_DECRQM_EXIT");
 
       // Start mode 2031 watcher
-      session.send({ type: "input", data: `${process.execPath} ${schemeHelper} watch\r` });
+      session.send({
+        type: "input",
+        data: `${process.execPath} ${schemeHelper} watch; printf '\\nSCHEME_WATCH_EXIT\\n'\r`,
+      });
       await waitForOutputLine(session, "SCHEME_WATCH_READY");
 
       // Same polarity update (another light palette) does NOT emit a 997 report
@@ -1299,11 +1312,16 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.send({ type: "palette", defaultColors: dark });
       session.send({ type: "input", data: "Q" });
       await waitForOutputLine(session, "SCHEME_DONE:1,2");
+      await waitForOutputLine(session, "SCHEME_WATCH_EXIT");
 
       // Subsequent OSC 11 and DSR 996 queries immediately reflect the updated dark palette
-      session.send({ type: "input", data: `${process.execPath} ${oscHelper} 11\r` });
+      session.send({
+        type: "input",
+        data: `${process.execPath} ${oscHelper} 11; printf '\\nSCHEME_OSC_EXIT\\n'\r`,
+      });
       await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:1818/1b1b/1a1aESC\\");
 
+      await waitForOutputLine(session, "SCHEME_OSC_EXIT");
       session.send({ type: "input", data: `${process.execPath} ${schemeHelper} query\r` });
       await waitForOutputLine(session, "SCHEME_QUERY_OK:1");
     });
