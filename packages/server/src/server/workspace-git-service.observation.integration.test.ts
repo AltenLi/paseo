@@ -1077,7 +1077,7 @@ test("Git metadata observation prunes an LFS cache above the directory cap and s
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
     deps: {
-      subscribeToFileChanges: async (watchedPath, callback, options) => {
+      subscribe: async (watchedPath, callback, options) => {
         const subscription = await observer.subscribe(
           watchedPath,
           (error, events) => {

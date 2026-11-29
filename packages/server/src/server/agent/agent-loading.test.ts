@@ -532,3 +532,56 @@ test("disabled providers keep history readable and reject interactive resume unt
     await rm(cwd, { recursive: true, force: true });
   }
 }, 30000);
+
+test("reading a closed record without a native handle never creates a replacement session", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "history-handleless-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const base = createTestAgentClients().codex!;
+  let creates = 0;
+  const client: AgentClient = {
+    ...base,
+    provider: base.provider,
+    capabilities: base.capabilities,
+    createSession: async (config, context) => {
+      creates += 1;
+      const session = await base.createSession(config, context);
+      session.describePersistence = () => null;
+      const runtimeInfo = session.getRuntimeInfo.bind(session);
+      session.getRuntimeInfo = async () => {
+        const { sessionId: _sessionId, ...rest } = await runtimeInfo();
+        return rest;
+      };
+      return session;
+    },
+    resumeSession: (handle, overrides, context, options) =>
+      base.resumeSession(handle, overrides, context, options),
+    fetchCatalog: (options) => base.fetchCatalog(options),
+    isAvailable: () => base.isAvailable(),
+  };
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const id = "00000000-0000-4000-8000-000000000701";
+  try {
+    await manager.createAgent({ provider: "codex", cwd: root }, id, { workspaceId: "workspace" });
+    await manager.closeAgent(id);
+    await manager.flush();
+    await storage.flush();
+    const before = await storage.get(id);
+    await expect(
+      ensureAgentLoaded(id, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        purpose: "history",
+      }),
+    ).rejects.toThrow("has no persisted provider session to read");
+    expect(creates).toBe(1);
+    expect(manager.getAgent(id)).toBeNull();
+    expect(await storage.get(id)).toEqual(before);
+  } finally {
+    await manager.closeAgent(id).catch(() => undefined);
+    await manager.flush();
+    await storage.flush();
+    await rm(root, { recursive: true, force: true });
+  }
+});

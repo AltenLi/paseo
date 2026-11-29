@@ -44,7 +44,8 @@ directory still exists. The next prompt upgrades that session through the normal
 A configured but disabled provider can read its saved history; interactive resume, upgrade, and reload
 remain disabled. Retain a custom provider's adapter definition (`extends`) when disabling it so the
 daemon can still interpret its persistence handle. Provider history is not appended again when the
-canonical timeline is already primed.
+canonical timeline is already primed. A history read without a native persistence handle fails
+without starting a replacement session or resetting the saved record.
 
 Reload releases the old runtime before resuming its durable session: an idle provider process can
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the

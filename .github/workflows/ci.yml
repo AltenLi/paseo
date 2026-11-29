@@ -240,6 +240,37 @@ jobs:
           npm pack --dry-run --ignore-scripts --workspace=@getpaseo/client
           npm pack --dry-run --ignore-scripts --workspace=@getpaseo/server
 
+      - name: Bundle downstream standalone runtime
+        if: ${{ github.repository == 'AltenLi/paseo' }}
+        run: |
+          packages_dir="$RUNNER_TEMP/paseo-runtime-packages"
+          runtime_dir="$RUNNER_TEMP/paseo-runtime"
+          mkdir -p "$packages_dir" "$runtime_dir/bin"
+          npm run build:daemon-web-ui
+          npm pack --ignore-scripts --pack-destination "$packages_dir" \
+            --workspace=@getpaseo/highlight --workspace=@getpaseo/relay \
+            --workspace=@getpaseo/protocol --workspace=@getpaseo/client \
+            --workspace=@getpaseo/plugin --workspace=@getpaseo/server \
+            --workspace=@getpaseo/cli
+          npm install --prefix "$runtime_dir" --omit=dev --no-audit --no-fund "$packages_dir"/*.tgz
+          cp "$(command -v node)" "$runtime_dir/bin/node"
+          PASEO_HOME="$RUNNER_TEMP/paseo-bundle-smoke" "$runtime_dir/bin/node" \
+            "$runtime_dir/node_modules/@getpaseo/cli/bin/paseo" --version
+          git rev-parse HEAD > "$runtime_dir/SOURCE_SHA"
+          tar -czf "$RUNNER_TEMP/paseo-runtime-linux-x64.tar.gz" -C "$runtime_dir" .
+          sha256sum "$RUNNER_TEMP/paseo-runtime-linux-x64.tar.gz" > "$RUNNER_TEMP/paseo-runtime-linux-x64.sha256"
+
+      - name: Upload downstream standalone runtime
+        if: ${{ github.repository == 'AltenLi/paseo' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: paseo-runtime-linux-x64
+          path: |
+            ${{ runner.temp }}/paseo-runtime-linux-x64.tar.gz
+            ${{ runner.temp }}/paseo-runtime-linux-x64.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   server-tests-ubuntu:
     name: server-tests (ubuntu-latest)
     needs: changes
